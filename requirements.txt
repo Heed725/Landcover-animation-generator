@@ -1,0 +1,7 @@
+numpy
+Pillow
+scipy
+rasterio
+imageio-ffmpeg
+arabic-reshaper
+python-bidi
