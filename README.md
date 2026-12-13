@@ -8,6 +8,12 @@ Turn a Sentinel-2 land-cover map into a 23-second vertical video. The map releas
 
 ## Animation samples
 
+**Africa**
+
+<img src="examples/africa-preview.webp" width="300" alt="Animated Africa map dissolving into a land-cover stacked bar">
+
+[Full Africa MP4](examples/africa-2025.mp4)
+
 <table>
   <tr><th>Saudi Arabia · المملكة العربية السعودية</th><th>Brazil</th></tr>
   <tr>
@@ -29,10 +35,11 @@ python -m pip install -r requirements.txt
 python Landcover_Map_To_Stacked_Bar.py
 ```
 
-This renders both supported countries at **1080 × 1920**, **24 fps**, and **23 seconds**. The first run downloads source data. The script reuses those downloads from `landcover-cache` and writes the MP4s to `landcover-output`. The `imageio-ffmpeg` package supplies the video encoder.
+This renders Saudi Arabia and Brazil at **1080 × 1920**, **24 fps**, and **23 seconds**. The first run downloads source data. The script reuses those downloads from `landcover-cache` and writes the MP4s to `landcover-output`. The `imageio-ffmpeg` package supplies the video encoder.
 
 ```bash
-# Render one country
+# Render Africa or one country
+python Landcover_Map_To_Stacked_Bar.py Africa
 python Landcover_Map_To_Stacked_Bar.py "Saudi Arabia"
 python Landcover_Map_To_Stacked_Bar.py Brazil
 
@@ -49,7 +56,7 @@ On Windows, if you installed Python with the Windows launcher, you can use `py -
 
 The [commented Python script](Landcover_Map_To_Stacked_Bar.py) follows the full workflow:
 
-1. Fetch the 2025 class rasters and country boundaries.
+1. Fetch the 2025 class rasters and Natural Earth boundaries.
 2. Clip and resample the categorical raster to a local equal-area grid using nearest neighbor.
 3. Divide each class count by the total count for the displayed classes. Clouds, snow or ice, and cells without data are excluded from that denominator.
 4. Sample grain origins on the display map and animate them along cubic Bézier curves. The source cell counts set each segment's final height, and the share of grains that have landed controls how fast it fills.
@@ -59,10 +66,12 @@ The [commented Python script](Landcover_Map_To_Stacked_Bar.py) follows the full 
 
 Transparent PNGs use the same land-cover palette as the animations.
 
-| Saudi Arabia | Brazil |
-| --- | --- |
-| [<img src="stickers/saudi-arabia.png" width="200" alt="Saudi Arabia land-cover sticker">](stickers/saudi-arabia.png) | [<img src="stickers/brazil.png" width="200" alt="Brazil land-cover sticker">](stickers/brazil.png) |
+| Africa | Saudi Arabia | Brazil |
+| --- | --- | --- |
+| [<img src="stickers/africa.png" width="180" alt="Africa land-cover sticker">](stickers/africa.png) | [<img src="stickers/saudi-arabia.png" width="180" alt="Saudi Arabia land-cover sticker">](stickers/saudi-arabia.png) | [<img src="stickers/brazil.png" width="180" alt="Brazil land-cover sticker">](stickers/brazil.png) |
 
 ## Data and credits
 
 Land cover from the 2025 [Esri Sentinel-2 10 m Land Use/Land Cover Time Series](https://livingatlas.arcgis.com/landcoverexplorer/), produced by Impact Observatory, Microsoft, and Esri. National boundaries from [Natural Earth](https://www.naturalearthdata.com/). Maps and stickers use a custom bright display palette and are resampled for visualization.
+
+The Africa animation computes its area shares on a 1.85 km equal-area grid covering mainland Africa, Madagascar, and regional islands.

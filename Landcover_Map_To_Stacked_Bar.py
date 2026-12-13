@@ -6,10 +6,11 @@ Setup with regular Python (use Python 3.12 for the tested setup):
 
 On Windows, if you use the Python launcher, use "py -3.12" in place of "python".
 
-Generate both videos, or choose one:
+Generate the Saudi Arabia and Brazil videos, or choose a region:
     python Landcover_Map_To_Stacked_Bar.py
     python Landcover_Map_To_Stacked_Bar.py "Saudi Arabia"
     python Landcover_Map_To_Stacked_Bar.py Brazil --preview-only
+    python Landcover_Map_To_Stacked_Bar.py Africa
 
 There are five steps below: fetch the map and boundary, clip and reproject,
 count classes, animate the grains, and encode to MP4. Only the download step
@@ -68,14 +69,19 @@ INSTANT = int(datetime(YEAR, 6, 1, tzinfo=timezone.utc).timestamp() * 1000)
 
 # ISO3, LAEA center latitude/longitude, cell size in meters, expected
 # boundary area in km², and download boxes (west, south, east, north).
-# Brazil uses overlapping tiles to retain detail within the server's size limit.
+# Brazil and Africa use overlapping tiles to stay within the server size limit.
+# Africa has no single ISO3 code; the boundary is assembled from Natural Earth.
 COUNTRIES = {
     "Saudi Arabia": ("SAU", 24.0, 45.0, 570, (1_900_000, 1_960_000),
                       [(33.85, 15.75, 56.50, 32.75)]),
     "Brazil": ("BRA", -14.0, -52.2, 950, (8_300_000, 8_700_000),
                [(w, s, e, n) for w, e in [(-75.0, -51.8), (-53.0, -27.7)]
                 for s, n in [(-34.4, -11.8), (-13.1, 6.10)]]),
+    "Africa": (None, 5.0, 20.0, 1_850, (29_000_000, 32_000_000),
+               [(w, s, e, n) for w, e in [(-26.2, 3.2), (2.5, 32.5), (31.8, 58.2)]
+                for s, n in [(-35.9, -9.5), (-10.2, 14.8), (14.1, 38.2)]]),
 }
+DEFAULT_REGIONS = ("Saudi Arabia", "Brazil")
 
 
 # 1–2. Download class rasters and extract the national equal-area grid.
@@ -103,8 +109,10 @@ def query(box):
 
 def download_tile(cache, key, index, url):
     path = cache / f'{key}_2025_tile_{index}.tif'
-    if path.exists() and path.stat().st_size>100000:
-        return str(path)
+    if path.is_file():
+        with path.open("rb") as cached:
+            if cached.read(4) in (b"II*\x00", b"MM\x00*"):
+                return str(path)
     raw = get(url)
     if raw[:2] not in (b'II',b'MM'):
         raise RuntimeError(f'{key} raster {index}: {raw[:350]!r}')
@@ -112,15 +120,42 @@ def download_tile(cache, key, index, url):
     print(f'Downloaded {key} tile {index}',flush=True)
     return str(path)
 
+def region_geometry(iso, features):
+    if iso is not None:
+        return next(f["geometry"] for f in features
+                    if f["properties"]["ADM0_A3"] == iso)
+
+    # Keep mainland Africa, Madagascar and the regional islands. Natural Earth
+    # assigns Seychelles and Mauritius to an open-ocean group, so add them here.
+    # Retain France's western Indian Ocean islands and omit subantarctic islands.
+    polygons = []
+    for feature in features:
+        props = feature["properties"]
+        code = props["ADM0_A3"]
+        if props["CONTINENT"] != "Africa" and code not in {"SYC", "MUS", "FRA"}:
+            continue
+        geometry = feature["geometry"]
+        parts = geometry["coordinates"] if geometry["type"] == "MultiPolygon" else [geometry["coordinates"]]
+        for coordinates in parts:
+            polygon = {"type": "Polygon", "coordinates": coordinates}
+            west, south, east, north = geometry_bounds(polygon)
+            if code == "FRA" and not (42 <= west <= east <= 58 and -24 <= south <= north <= -10):
+                continue
+            if south >= -36:
+                polygons.append(coordinates)
+    if not polygons:
+        raise RuntimeError("Natural Earth returned no African polygons.")
+    return {"type": "MultiPolygon", "coordinates": polygons}
+
+
 def equal_area_cells(name, config, features, paths):
-    """Clip the tiles to a country and sample them on an equal-area grid."""
+    """Clip the tiles to the region and sample on an equal-area grid."""
     iso, lat, lon, resolution, expected, _ = config
-    feature = next(f for f in features if f["properties"]["ADM0_A3"] == iso)
     # Equal-sized ground cells let us calculate share of area by counting cells.
     target_crs = CRS.from_proj4(
         f"+proj=laea +lat_0={lat} +lon_0={lon} +datum=WGS84 +units=m +no_defs"
     )
-    border = transform_geom("EPSG:4326", target_crs, feature["geometry"])
+    border = transform_geom("EPSG:4326", target_crs, region_geometry(iso, features))
     xmin, ymin, xmax, ymax = geometry_bounds(border)
     x0 = (math.floor(xmin / resolution) - 4) * resolution
     y0 = (math.ceil(ymax / resolution) + 4) * resolution
@@ -487,7 +522,7 @@ def write_video(render_frame, filename, ffmpeg):
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("country", nargs="*", help="Saudi Arabia or Brazil. Omit for both.")
+    parser.add_argument("country", nargs="*", help="Africa, Saudi Arabia, or Brazil. Omit to render Saudi Arabia and Brazil.")
     parser.add_argument("--cache-dir", type=Path, default=Path("landcover-cache"))
     parser.add_argument("--output-dir", type=Path, default=Path("landcover-output"))
     parser.add_argument("--font-dir", type=Path, help="Look here first for the optional fonts.")
@@ -496,10 +531,10 @@ def main():
     args = parser.parse_args()
     default_names = {name.casefold(): name for name in COUNTRIES}
     selected = []
-    for value in args.country or COUNTRIES:
+    for value in args.country or DEFAULT_REGIONS:
         country = default_names.get(value.replace("_", " ").casefold())
         if country is None:
-            parser.error(f"Supported countries: {', '.join(COUNTRIES)}")
+            parser.error(f"Supported regions: {', '.join(COUNTRIES)}")
         if country not in selected:
             selected.append(country)
     ffmpeg = None
