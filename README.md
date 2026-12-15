@@ -52,6 +52,36 @@ python Landcover_Map_To_Stacked_Bar.py --help
 
 On Windows, if you installed Python with the Windows launcher, you can use `py -3.12` in place of `python`.
 
+## Run with R
+
+Install [R](https://cran.r-project.org/) and [FFmpeg](https://ffmpeg.org/download.html). In the R console, install the spatial package once:
+
+```r
+install.packages("terra")
+```
+
+In a terminal in the project folder, run:
+
+```bash
+Rscript Landcover_Map_To_Stacked_Bar.R Uzbekistan
+```
+
+The output is `landcover-output/Uzbekistan_Landcover_2025_R.mp4`. The same script also accepts `Africa`, `Brazil`, and `"Saudi Arabia"`. With no region argument, it renders Uzbekistan.
+
+```bash
+# Generate four stills to check the layout
+Rscript Landcover_Map_To_Stacked_Bar.R Uzbekistan --preview-only
+
+# Use custom folders and an explicit FFmpeg path on Windows
+Rscript Landcover_Map_To_Stacked_Bar.R Uzbekistan --cache-dir "D:/landcover-cache" --output-dir "D:/videos" --ffmpeg "C:/ffmpeg/bin/ffmpeg.exe"
+```
+
+For the reference typography, install Playfair Display and Inter. The script uses your system serif and sans-serif fonts as fallbacks. For a specific font family, set `LANDCOVER_TITLE_FONT` or `LANDCOVER_BODY_FONT` before running R. On a system with Cairo graphics, the Saudi Arabia preview uses right-to-left Arabic text shaping.
+
+The [R implementation](Landcover_Map_To_Stacked_Bar.R) uses `terra` for the equal-area raster and `grid` to draw each frame. FFmpeg encodes the finished frames. The R and Python renderers use the same palette, layouts, class percentages to displayed precision in Uzbekistan, and timing. Individual grain paths and raster edges can look slightly different.
+
+[Watch the Uzbekistan R export](examples/uzbekistan-r-2025.mp4).
+
 ## How it works
 
 The [commented Python script](Landcover_Map_To_Stacked_Bar.py) follows the full workflow:
