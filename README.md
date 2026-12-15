@@ -26,6 +26,23 @@ Turn a Sentinel-2 land-cover map into a 23-second vertical video. The map releas
   </tr>
 </table>
 
+## Windows batch launcher
+
+Keep [Download_Landcover.bat](Download_Landcover.bat), the Python script, and `requirements.txt` in the same folder. Install [Python 3.12](https://www.python.org/downloads/) and enable **Add Python to PATH** during setup.
+
+1. Double-click `Download_Landcover.bat`.
+2. Type a country name or ISO code, such as `Tanzania`, `Uzbekistan`, or `GBR`, then press **Enter**. You can also enter `Africa`.
+3. Press **G** to download the data and generate a video. Press **D** to download the source tiles and boundaries only.
+
+The launcher installs missing Python packages on the first run. It reuses cached files from `landcover-cache`. Mode **G** writes the vertical MP4 to `landcover-output`. Downloads require an internet connection when the source files are missing. Country names come from Natural Earth. **G** needs enough valid Esri land-cover data to produce a chart.
+
+The same options work in a terminal:
+
+```bash
+python Landcover_Map_To_Stacked_Bar.py Tanzania
+python Landcover_Map_To_Stacked_Bar.py Tanzania --download-only
+```
+
 ## Quick start
 
 Open a terminal in the project folder. Use Python 3.12 with pip.

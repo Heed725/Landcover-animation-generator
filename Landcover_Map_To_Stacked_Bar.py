@@ -24,11 +24,14 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import json
 import math
+import os
 from pathlib import Path
 import shutil
+import re
 import subprocess
 from tempfile import TemporaryDirectory
 import time
+import unicodedata
 from urllib.parse import urlencode
 from urllib.request import urlopen
 
@@ -77,6 +80,8 @@ COUNTRIES = {
     "Brazil": ("BRA", -14.0, -52.2, 950, (8_300_000, 8_700_000),
                [(w, s, e, n) for w, e in [(-75.0, -51.8), (-53.0, -27.7)]
                 for s, n in [(-34.4, -11.8), (-13.1, 6.10)]]),
+    "Uzbekistan": ("UZB", 41.4, 64.5, 335, (420_000, 470_000),
+                   [(55.55, 36.80, 64.80, 46.00), (64.25, 36.80, 73.75, 46.00)]),
     "Africa": (None, 5.0, 20.0, 1_850, (29_000_000, 32_000_000),
                [(w, s, e, n) for w, e in [(-26.2, 3.2), (2.5, 32.5), (31.8, 58.2)]
                 for s, n in [(-35.9, -9.5), (-10.2, 14.8), (14.1, 38.2)]]),
@@ -101,7 +106,7 @@ def query(box):
     w,h = (3900,round(3900/aspect)) if aspect>=1 else (round(3900*aspect),3900)
     params = {
         'f':'image','bbox':','.join(map(str,box)),'bboxSR':4326,'imageSR':6933,
-        'size':f'{w},{h}','format':'tiff','pixelType':'U8','interpolation':'RSP_NearestNeighbor',
+        'size':f'{max(1, w)},{max(1, h)}','format':'tiff','pixelType':'U8','interpolation':'RSP_NearestNeighbor',
         'time':f'{INSTANT},{INSTANT}','renderingRule':json.dumps({'rasterFunction':'None'}),
         'mosaicRule':json.dumps({'mosaicMethod':'esriMosaicNorthwest','mosaicOperation':'MT_FIRST'}),
     }
@@ -148,13 +153,94 @@ def region_geometry(iso, features):
     return {"type": "MultiPolygon", "coordinates": polygons}
 
 
+def equal_area_crs(lat, lon):
+    return CRS.from_proj4(
+        f"+proj=laea +lat_0={lat} +lon_0={lon} +datum=WGS84 +units=m +no_defs"
+    )
+
+
+def country_key(value):
+    ascii_name = unicodedata.normalize("NFKD", value).encode("ascii", "ignore").decode()
+    return "".join(char for char in ascii_name.casefold() if char.isalnum())
+
+
+def country_filename(name):
+    ascii_name = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode()
+    return re.sub(r"[^A-Za-z0-9]+", "_", ascii_name).strip("_")
+
+
+def download_boxes(parts):
+    """Cover separate land parts without requesting the ocean between them."""
+    step_x, step_y, overlap = 18, 14, .18
+    clipped = {}
+    for west, south, east, north in parts:
+        west, south = max(-180, west - overlap), max(-86, south - overlap)
+        east, north = min(180, east + overlap), min(86, north + overlap)
+        if west >= east or south >= north:
+            continue
+        for ix in range(math.floor(west / step_x), math.ceil(east / step_x)):
+            for iy in range(math.floor(south / step_y), math.ceil(north / step_y)):
+                x, y = ix * step_x, iy * step_y
+                piece = (max(west, x - overlap), max(south, y - overlap),
+                         min(east, x + step_x + overlap), min(north, y + step_y + overlap))
+                key = (ix, iy)
+                if key in clipped:
+                    a, b, c, d = clipped[key]
+                    piece = (min(a, piece[0]), min(b, piece[1]),
+                             max(c, piece[2]), max(d, piece[3]))
+                clipped[key] = piece
+    return [clipped[key] for key in sorted(clipped)]
+
+
+def resolve_region(value, features):
+    requested = country_key(value)
+    for name in COUNTRIES:
+        if country_key(name) == requested:
+            return name, COUNTRIES[name], country_filename(name).lower()
+    if not requested:
+        raise ValueError("Type a country name or ISO code.")
+    requested = {"uk": "gbr", "usa": "usa", "drc": "cod",
+                 "unitedstates": "usa", "ivorycoast": "civ",
+                 "turkiye": "tur"}.get(requested, requested)
+    fields = ("ADM0_A3", "ISO_A2", "ISO_A3", "ADMIN", "NAME", "NAME_LONG",
+              "FORMAL_EN", "BRK_NAME", "ABBREV")
+    matches = [
+        feature for feature in features
+        if any(country_key(feature["properties"].get(field) or "") == requested
+               for field in fields)
+    ]
+    if len(matches) > 1:
+        names = ", ".join(feature["properties"]["ADMIN"] for feature in matches)
+        raise ValueError(f"{value!r} matches multiple boundaries: {names}. Use an ISO code.")
+    if not matches:
+        raise ValueError(f"Unknown country or territory: {value!r}. Try a full name or ISO code.")
+    feature = matches[0]
+    props = feature["properties"]
+    iso = props["ADM0_A3"]
+    # Preserve the presets and cache names when they are selected by ISO.
+    for name, config in COUNTRIES.items():
+        if config[0] == iso:
+            return name, config, country_filename(name).lower()
+    geometry = feature["geometry"]
+    coords = geometry["coordinates"] if geometry["type"] == "MultiPolygon" else [geometry["coordinates"]]
+    parts = [geometry_bounds({"type": "Polygon", "coordinates": poly}) for poly in coords]
+    boxes = download_boxes(parts)
+    if not boxes:
+        raise ValueError(f"No supported raster coverage for {props['ADMIN']}.")
+    w, s, e, n = max(parts, key=lambda a: (a[2] - a[0]) * (a[3] - a[1]))
+    lat, lon = (s + n) / 2, (w + e) / 2
+    border = transform_geom("EPSG:4326", equal_area_crs(lat, lon), geometry)
+    xmin, ymin, xmax, ymax = geometry_bounds(border)
+    width, height = xmax - xmin, ymax - ymin
+    cell = math.ceil(max(15, width / 4800, height / 4800, math.sqrt(width * height / 11_000_000)))
+    return props["NAME_LONG"] or props["ADMIN"], (iso, lat, lon, cell, None, boxes), f"auto_{iso.lower()}"
+
+
 def equal_area_cells(name, config, features, paths):
     """Clip the tiles to the region and sample on an equal-area grid."""
     iso, lat, lon, resolution, expected, _ = config
     # Equal-sized ground cells let us calculate share of area by counting cells.
-    target_crs = CRS.from_proj4(
-        f"+proj=laea +lat_0={lat} +lon_0={lon} +datum=WGS84 +units=m +no_defs"
-    )
+    target_crs = equal_area_crs(lat, lon)
     border = transform_geom("EPSG:4326", target_crs, region_geometry(iso, features))
     xmin, ymin, xmax, ymax = geometry_bounds(border)
     x0 = (math.floor(xmin / resolution) - 4) * resolution
@@ -190,7 +276,7 @@ def equal_area_cells(name, config, features, paths):
     ).astype(bool)
     area = country_mask.sum() * resolution**2 / 1e6
     print(f"{name}: raster mask covers {area:,.0f} km²", flush=True)
-    if not expected[0] < area < expected[1]:
+    if not country_mask.any() or (expected and not expected[0] < area < expected[1]):
         raise RuntimeError(f"Unexpected boundary area for {name}: {area:,.0f} km²")
     if (~np.isin(classes[country_mask], KNOWN_CLASS_CODES)).mean() >= 0.013:
         raise RuntimeError(f"Too many missing or invalid pixels in {name}")
@@ -522,42 +608,50 @@ def write_video(render_frame, filename, ffmpeg):
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("country", nargs="*", help="Africa, Saudi Arabia, or Brazil. Omit to render Saudi Arabia and Brazil.")
+    parser.add_argument("country", nargs="*", help="Country name, ISO code, or Africa. Omit for Saudi Arabia and Brazil.")
     parser.add_argument("--cache-dir", type=Path, default=Path("landcover-cache"))
     parser.add_argument("--output-dir", type=Path, default=Path("landcover-output"))
     parser.add_argument("--font-dir", type=Path, help="Look here first for the optional fonts.")
     parser.add_argument("--ffmpeg", help="Override the FFmpeg supplied by imageio-ffmpeg.")
-    parser.add_argument("--preview-only", action="store_true", help="Write only a 4-frame PNG.")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--preview-only", action="store_true", help="Write only a 4-frame PNG.")
+    modes.add_argument("--download-only", action="store_true", help="Cache data without making a video.")
+    parser.add_argument("--country-from-env", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
-    default_names = {name.casefold(): name for name in COUNTRIES}
-    selected = []
-    for value in args.country or DEFAULT_REGIONS:
-        country = default_names.get(value.replace("_", " ").casefold())
-        if country is None:
-            parser.error(f"Supported regions: {', '.join(COUNTRIES)}")
-        if country not in selected:
-            selected.append(country)
+    if args.country_from_env and args.country:
+        parser.error("Provide the country at the launcher prompt.")
+    values = [os.getenv("LANDCOVER_PROMPT_COUNTRY", "")] if args.country_from_env else args.country or DEFAULT_REGIONS
+    if not all(country_key(value) for value in values):
+        parser.error("Type a country name or ISO code.")
     ffmpeg = None
-    if not args.preview_only:
+    if not (args.preview_only or args.download_only):
         ffmpeg = shutil.which(args.ffmpeg) if args.ffmpeg else imageio_ffmpeg.get_ffmpeg_exe()
         if not ffmpeg:
             parser.error("FFmpeg was not found. Check the --ffmpeg path.")
 
     args.cache_dir.mkdir(parents=True, exist_ok=True)
-    args.output_dir.mkdir(parents=True, exist_ok=True)
     boundary_file = args.cache_dir / "natural_earth_countries.geojson"
     if not boundary_file.exists():
         boundary_file.write_bytes(get(NE))
     boundaries = json.loads(boundary_file.read_text(encoding="utf-8"))["features"]
+    try:
+        # Keep distinct territories separate, but deduplicate name and ISO aliases.
+        selected = {config[2]: config for config in (resolve_region(value, boundaries) for value in values)}
+    except ValueError as error:
+        parser.error(str(error))
+    if not args.download_only:
+        args.output_dir.mkdir(parents=True, exist_ok=True)
 
     # Fetch independent tiles concurrently, while rendering one country at a time.
-    for country in selected:
-        config = COUNTRIES[country]
-        key = country.lower().replace(" ", "_")
+    for country, config, key in selected.values():
+        print(f"{country}: {len(config[-1])} raster tile(s)", flush=True)
         with ThreadPoolExecutor(max_workers=4) as pool:
             jobs = [pool.submit(download_tile, args.cache_dir, key, i, query(box))
                     for i, box in enumerate(config[-1])]
             paths = [job.result() for job in jobs]
+        if args.download_only:
+            print(f"Source data ready in {args.cache_dir.resolve()}", flush=True)
+            continue
         data, mask = equal_area_cells(country, config, boundaries, paths)
         render_frame = build_animation(country, data, mask, args.font_dir)
         if args.preview_only:
@@ -565,11 +659,11 @@ def main():
             for i, t in enumerate((0, 4.6, 9.2, 22.0)):
                 thumb = render_frame(t).resize((270, 480), Image.Resampling.LANCZOS)
                 preview.paste(thumb, (270 * i, 0))
-            filename = args.output_dir / f"{key}_preview.png"
+            filename = args.output_dir / f"{country_filename(country).lower()}_preview.png"
             preview.save(filename)
             print(f"Created {filename}", flush=True)
         else:
-            filename = args.output_dir / f"{country.replace(' ', '_')}_Landcover_{YEAR}.mp4"
+            filename = args.output_dir / f"{country_filename(country)}_Landcover_{YEAR}.mp4"
             write_video(render_frame, filename, ffmpeg)
 
 
